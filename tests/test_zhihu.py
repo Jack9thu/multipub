@@ -84,7 +84,9 @@ class FakeZhihu:
         self.publish_response: Any = {"code": 0, "message": "success",
                                       "data": {"result": json.dumps({"publish": {"id": "777"}})}}
         self.article_visible = True
-        self.remote = {"/a.webp": image_bytes("WEBP", (30, 20))}
+        self.draft_schedule: Any = "auto"  # GET 草稿时返回的 schedule.publish_at（None：没有定时）
+        self.draft_state = "draft"
+        self.remote ={"/a.webp": image_bytes("WEBP", (30, 20))}
 
     def json_body(self, request: httpx.Request) -> Any:
         return json.loads(request.content.decode("utf-8")) if request.content else None
@@ -117,6 +119,13 @@ class FakeZhihu:
                 return httpx.Response(200, json={"id": "555", "title": self.json_body(request)["title"]})
             if path == "/api/articles/555/draft" and method == "PATCH":
                 return httpx.Response(200, json={})
+            if re.fullmatch(r"/api/articles/\d+/draft", path) and method == "GET":
+                # 定时发布后草稿上的定时：默认取最近一次发布请求里的 schedule.publishAt
+                pubs = self.find("POST", "www.zhihu.com", "/api/v4/content/publish")
+                sched = (self.json_body(pubs[-1])["data"].get("schedule") or {}) if pubs else {}
+                at = sched.get("publishAt") if self.draft_schedule == "auto" else self.draft_schedule
+                return httpx.Response(200, json={"id": path.split("/")[3], "state": self.draft_state,
+                                                 **({"schedule": {"publish_at": at}} if at is not None else {})})
             if path == "/api/autocomplete/topics":
                 token = request.url.params["token"]
                 if token == "不存在":
@@ -672,6 +681,92 @@ async def test_article_draft_mode(env, media: Path):
     assert "创作声明" in result.message
     assert not fake.find("POST", "www.zhihu.com", "/api/v4/content/publish")
     assert not any(e["event"] == "submit_started" for e in events)
+
+
+async def test_article_scheduled_publish(env, media: Path):
+    ctx, events, fake = env
+    fake.article_visible = False  # 到点前文章查不到：定时不能因此报成「审核中」
+    post = article_post(media)
+    post.schedule = (datetime.now() + timedelta(hours=3)).replace(second=0, microsecond=0)
+    result = await ZhihuAdapter(ctx).publish(post)
+
+    assert result.status is Status.SCHEDULED and result.ok, result.message
+    assert result.url == "https://zhuanlan.zhihu.com/p/777" and result.item_id == "777"
+    assert post.schedule.strftime("%Y-%m-%d %H:%M") in result.message and "/p/555/edit" in result.message
+    assert result.submit_started and any(e["event"] == "submit_started" for e in events)
+    data = fake.json_body(fake.find("POST", "www.zhihu.com", "/api/v4/content/publish")[0])["data"]
+    ts = int(post.schedule.timestamp())
+    assert data["schedule"] == {"publishAt": ts}
+    assert json.loads(data["extra_info"]["pc_business_params"])["publish_at"] == ts
+    assert not [r for r in fake.requests if r.url.path.startswith("/api/v4/articles/")]  # 不查文章
+    assert fake.find("GET", "zhuanlan.zhihu.com", "/api/articles/777/draft") and "已核实" in result.message
+
+
+async def test_article_scheduled_publish_verification(env, media: Path):
+    ctx, _, fake = env
+    post = article_post(media)
+    post.schedule = datetime.now() + timedelta(hours=3)
+
+    fake.draft_schedule = None  # 知乎说成功，草稿上却没有定时 → 结果不明，不重发
+    with pytest.raises(PublishError) as info:
+        await ZhihuAdapter(ctx).publish(post)
+    assert info.value.code is ErrorCode.UNKNOWN_OUTCOME and info.value.url.endswith("/p/555/edit")
+
+    ctx2, _ = make_ctx(ctx.settings)
+    fake.draft_schedule, fake.draft_state = "auto", "published"  # 没等定时、直接发了
+    result = await ZhihuAdapter(ctx2).publish(post)
+    assert result.status is Status.PUBLISHED and "没有按定时等待" in result.message
+
+    ctx3, _ = make_ctx(ctx.settings)
+    fake.draft_state = "draft"
+    fake.overrides[("GET", "zhuanlan.zhihu.com", "/api/articles/777/draft")] = httpx.Response(
+        403, json={"error": {"code": 10003, "message": "请求参数异常"}})  # 核对不了：仍按接口结果报已定时
+    result = await ZhihuAdapter(ctx3).publish(post)
+    assert result.status is Status.SCHEDULED and "没能核对" in result.message and "已核实" not in result.message
+
+
+async def test_article_scheduled_publish_rejected_and_unknown(env, media: Path):
+    ctx, _, fake = env
+    fake.publish_response = {"code": 2000, "message": "发布失败"}
+    post = article_post(media)
+    post.schedule = datetime.now() + timedelta(hours=3)
+    result = await ZhihuAdapter(ctx).publish(post)
+    assert result.status is Status.FAILED and "拒绝定时发布" in result.message
+    assert result.url == "https://zhuanlan.zhihu.com/p/555/edit"
+
+    ctx2, _ = make_ctx(ctx.settings)
+    fake.publish_response = {"message": "?"}
+    with pytest.raises(PublishError) as info:
+        await ZhihuAdapter(ctx2).publish(post)
+    assert info.value.code is ErrorCode.UNKNOWN_OUTCOME and info.value.url.endswith("/p/555/edit")
+
+
+async def test_article_schedule_too_close_at_submit_keeps_draft(env, media: Path, monkeypatch):
+    # validate 时还够，传完图到点发布时已不足 31 分钟：停在草稿，不调发布接口
+    ctx, events, fake = env
+    post = article_post(media)
+    post.schedule = datetime.now() + timedelta(hours=1)
+    real = zh.schedule_issues
+    calls = []
+
+    def late_on_second_call(when, now=None):
+        calls.append(when)
+        return real(when, now) if len(calls) == 1 else [("error", "知乎定时发布需晚于当前时间 31 分钟以上")]
+
+    monkeypatch.setattr(zh, "schedule_issues", late_on_second_call)
+    with pytest.raises(ValidationFailed) as info:
+        await ZhihuAdapter(ctx).publish(post)
+    assert "没有发出" in str(info.value) and info.value.url == "https://zhuanlan.zhihu.com/p/555/edit"
+    assert not fake.find("POST", "www.zhihu.com", "/api/v4/content/publish") and not ctx.submit_started
+
+
+def test_schedule_window():
+    now = datetime(2026, 12, 3, 15, 48)
+    assert zh.schedule_issues(now + timedelta(minutes=31), now)[0][0] == "warning"
+    assert zh.schedule_issues(now + timedelta(minutes=30), now)[0][0] == "error"
+    assert zh.schedule_issues(now + timedelta(hours=48), now) == []
+    assert zh.schedule_issues(now + timedelta(hours=48, minutes=1), now)[0][0] == "error"
+    assert zh.schedule_issues(now + timedelta(minutes=45), now) == []
 
 
 async def test_article_publish_rejected_returns_edit_url(env, media: Path):
@@ -1383,7 +1478,15 @@ def test_validate_article_rules(media: Path):
 
     sched = article_post(media)
     sched.schedule = datetime.now() + timedelta(days=1)
-    assert any("定时" in e for e in issues_of(sched)["error"])
+    assert not any(i.field == "schedule" for i in ZhihuAdapter.validate(sched))
+    for delta, level, text in ((timedelta(minutes=20), "error", "31 分钟"), (timedelta(hours=49), "error", "48 小时"),
+                               (timedelta(minutes=35), "warning", "不到 40 分钟")):
+        sched.schedule = datetime.now() + delta
+        found = [i for i in ZhihuAdapter.validate(sched) if i.field == "schedule"]
+        assert len(found) == 1 and found[0].level == level and text in found[0].message, found
+    sched_draft = article_post(media, zhihu="    draft: true\n")
+    sched_draft.schedule = datetime.now() + timedelta(hours=2)
+    assert any("不能同时定时" in e for e in issues_of(sched_draft)["error"])
 
     conflict = article_post(media, extra_top="ai_generated: true\n", zhihu="    statement: fiction\n    draft: true\n")
     warns = issues_of(conflict)["warning"]
@@ -1424,6 +1527,10 @@ def test_validate_note_and_kind_rules(media: Path):
 
     na = note_post(media, title="t", options={"as": "article"}, tags=[])
     assert any("没有设置话题" in w for w in issues_of(na)["warning"])
+    later = datetime.now() + timedelta(hours=2)
+    assert any("想法暂不支持定时" in e for e in issues_of(note_post(media, schedule=later))["error"])
+    na.schedule = later  # 想法改发文章：可以定时
+    assert not any("定时" in e for e in issues_of(na)["error"])
     tif = note_post(media, images=[media / "x.tiff"])
     assert any("只支持" in e for e in issues_of(tif)["error"])
 

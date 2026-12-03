@@ -383,8 +383,11 @@ def raise_for_response(resp: httpx.Response, data: Any, *, what: str, account: s
 
 def article_publish_payload(*, draft_id: str, title: str, html: str, text_len: int,
                             disclaimer_type: str = "none", toc: bool = False,
-                            column: str | None = None) -> dict[str, Any]:
-    """文章 content/publish 请求体（合并 zhihu_obsidian / KrisTHL181 / 公开抓包的字段）。"""
+                            column: str | None = None, publish_at: int | None = None) -> dict[str, Any]:
+    """文章 content/publish 请求体（合并 zhihu_obsidian / KrisTHL181 / 公开抓包的字段）。
+
+    publish_at：定时发布的时间（epoch 秒）。网页编辑器定时发布时（2026-12 抓包）两处都写：
+    data.schedule.publishAt 和 pc_business_params.publish_at，接口地址不变。"""
     disclaimer_status = "close" if disclaimer_type == "none" else "open"
     business: dict[str, Any] = {
         "column": None,
@@ -401,6 +404,8 @@ def article_publish_payload(*, draft_id: str, title: str, html: str, text_len: i
     if column:
         # 选专栏时不带 column: null（与已知能发到专栏的请求一致），专栏放在 data.column
         business.pop("column")
+    if publish_at is not None:
+        business["publish_at"] = publish_at
     data: dict[str, Any] = {
         "publish": {"traceId": trace_id()},
         "extra_info": {"publisher": "pc", "pc_business_params": json.dumps(business, ensure_ascii=False)},
@@ -416,6 +421,8 @@ def article_publish_payload(*, draft_id: str, title: str, html: str, text_len: i
     }
     if column:
         data["column"] = {"column": [column]}
+    if publish_at is not None:
+        data["schedule"] = {"publishAt": publish_at}
     return {"action": "article", "data": data}
 
 
@@ -574,6 +581,13 @@ class ZhihuApi:
     async def get_article(self, article_id: str) -> dict[str, Any] | None:
         data = await self.call("GET", f"{WWW}/api/v4/articles/{article_id}", what="确认文章",
                                referer=article_url(article_id), allow_404=True)
+        return data if isinstance(data, dict) else None
+
+    async def get_article_draft(self, article_id: str) -> dict[str, Any] | None:
+        """文章草稿（作者自己看）：定时发布后 schedule.publish_at 是定时时间（epoch 秒）、state 仍是 draft；
+        这个接口不要求 x-zse-96 签名（2026-12 实测）。"""
+        data = await self.call("GET", f"{ZHUANLAN}/api/articles/{article_id}/draft", what="确认定时",
+                               origin=ZHUANLAN, referer=article_edit_url(article_id), allow_404=True)
         return data if isinstance(data, dict) else None
 
     # ---- 想法

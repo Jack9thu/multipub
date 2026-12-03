@@ -298,6 +298,8 @@ class Api:
             m = re.fullmatch(r"/api/articles/(\d+)/draft", path)
             if m and method == "PATCH":
                 return "patch", (m.group(1),)
+            if m and method == "GET":
+                return "get_draft", (m.group(1),)
             if path == "/api/autocomplete/topics" and method == "GET":
                 return "topics", ()
             m = re.fullmatch(r"/api/articles/(\d+)/topics", path)
@@ -464,6 +466,17 @@ class Api:
                 biz = None
             if not isinstance(biz, dict):
                 problems.append("pc_business_params 不是 JSON 字符串")
+            # 定时发布（2026-12 网页编辑器抓包）：data.schedule.publishAt 和 biz.publish_at 都是 epoch 秒，
+            # 窗口为当前分钟 + 31 分钟 ～ 现在 + 48 小时
+            schedule = body.get("schedule")
+            if schedule is not None or (isinstance(biz, dict) and "publish_at" in biz):
+                at = (schedule or {}).get("publishAt") if isinstance(schedule, dict) else None
+                if not isinstance(at, int) or not isinstance(biz, dict) or biz.get("publish_at") != at:
+                    problems.append(f"定时字段不一致: schedule={schedule!r} publish_at={(biz or {}).get('publish_at')!r}")
+                else:
+                    now = time.time()
+                    if at < (now // 60) * 60 + 31 * 60 or at > now + 48 * 3600:
+                        problems.append(f"定时时间不在窗口内: {at}")
         else:
             medias = ((body.get("media") or {}).get("medias")) or []
             if len(medias) > 9:
@@ -489,6 +502,7 @@ class Api:
                   html=(body.get("hybrid") or {}).get("html"),
                   text_length=(body.get("hybrid") or {}).get("textLength"),
                   statement=body.get("creationStatement"), column=body.get("column"),
+                  schedule=body.get("schedule"),
                   biz=(body.get("extra_info") or {}).get("pc_business_params"),
                   medias=len(((body.get("media") or {}).get("medias")) or []))
         await asyncio.sleep(self.cfg["publish_delay_ms"] / 1000)
@@ -509,7 +523,8 @@ class Api:
         pub_id = draft_id if action == "article" else str(next_id())
         st = load_state()
         bucket = "articles" if action == "article" else "pins"
-        record = {"title": (body.get("title") or {}).get("title"),
+        record = {"schedule": ((body.get("schedule") or {}).get("publishAt")),
+                  "title": (body.get("title") or {}).get("title"),
                   "topics": _MEM["drafts"].get(draft_id, {}).get("topics", []),
                   "cover": _MEM["drafts"].get(draft_id, {}).get("titleImage", ""),
                   "html": (body.get("hybrid") or {}).get("html")}
@@ -531,6 +546,20 @@ class Api:
         result = {"publish": {"id": pub_id, "type": action, "url": url}, "id": pub_id}
         return self.json(200, {"code": 0, "message": "success",
                                "data": {"result": json.dumps(result, ensure_ascii=False)}})
+
+    async def h_get_draft(self, draft_id: str, **_: Any) -> tuple[int, dict[str, str], bytes]:
+        """作者看自己的文章草稿：定时发布后 state 仍是 draft，schedule.publish_at 是定时时间（epoch 秒）。"""
+        st = load_state()
+        rec = st["articles"].get(draft_id)
+        if rec is None and draft_id not in _MEM["drafts"]:
+            return self.json(*_not_found())
+        out: dict[str, Any] = {"id": draft_id, "state": "draft"}
+        if rec is not None:
+            if rec.get("schedule"):
+                out["schedule"] = {"publish_at": rec["schedule"]}
+            else:
+                out["state"] = "published"
+        return self.json(200, out)
 
     # ---- 图片
     async def h_images(self, data: Any, headers: dict[str, str], **_: Any) -> tuple[int, dict[str, str], bytes]:

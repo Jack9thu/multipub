@@ -62,7 +62,7 @@ uv run mpub doctor --json
 - 新建：`uv run mpub new posts/<名字> --kind video|note|article`（输出新文件路径；article 还会生成 `article.md`），
   然后按用户的内容用编辑工具修改 `post.yaml`，把媒体文件放进同一目录（相对路径按 post.yaml 所在目录解析）。
 - 字段与平台限制见 `docs/manifest.md`。要点：`platforms` 下列出目标平台；B站视频必须有 `platforms.bilibili.tid`；
-  抖音视频标题 ≤30、小红书标题 ≤20、B站动态/抖音图文标题 ≤20；知乎不支持视频和定时。
+  抖音视频标题 ≤30、小红书标题 ≤20、B站动态/抖音图文标题 ≤20；知乎不支持视频；知乎只有文章能定时（未来 31 分钟 ～ 48 小时），想法不能。
 - 校验：`uv run mpub validate posts/<名字> --json`，直到 `ok: true`。`issues` 里 `level: error` 必须改，`warning` 转告用户。
   `skipped` 是该平台不支持这个内容类型，会自动跳过。`field: account` 的 warning 表示这个账号名还没有登录文件
   （常见原因：登录时用了 `--account main`，清单却没写 `account`，默认是 `default`），按提示改清单或去登录。

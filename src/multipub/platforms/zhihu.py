@@ -18,6 +18,7 @@ import asyncio
 import json
 import urllib.parse
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
 
@@ -32,6 +33,10 @@ ARTICLE_TITLE_MAX = 100
 ARTICLE_TOPICS_MAX = 3  # 知乎文章最多 3 个话题（编辑器限制，未在接口上验证）
 PIN_IMAGES_MAX = 9
 PIN_TEXT_WARN = 1000  # 想法字数上限未知，超过这个数给警告
+# 文章定时发布的窗口（网页编辑器：当前分钟 + 31 分钟 ～ 现在 + 48 小时）
+SCHEDULE_MIN = timedelta(minutes=31)
+SCHEDULE_SAFE = timedelta(minutes=40)  # 低于它给警告：传图、建草稿也要时间
+SCHEDULE_MAX = timedelta(hours=48)
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}
 
 MODES = ("pin", "article")
@@ -100,6 +105,22 @@ def column_id(value: Any) -> str | None:
     if "://" in text:
         text = urllib.parse.urlsplit(text).path.rstrip("/").rsplit("/", 1)[-1]
     return text or None
+
+
+def schedule_issues(when: datetime, now: datetime | None = None) -> list[tuple[str, str]]:
+    """定时时间是否在知乎的窗口里：[(level, message)]，没问题时为空。
+
+    网页编辑器的规则（2026-12 抓包和前端代码）：不早于「当前分钟 + 31 分钟」，不晚于现在 + 48 小时；
+    提示文字写的是「未来 30 分钟 ～ 48 小时」。"""
+    now = now or datetime.now()
+    delta = when - now
+    if delta < SCHEDULE_MIN:
+        return [("error", "知乎定时发布需晚于当前时间 31 分钟以上（知乎的窗口是未来 30 分钟 ～ 48 小时）")]
+    if delta > SCHEDULE_MAX:
+        return [("error", "知乎定时发布最多提前 48 小时")]
+    if delta < SCHEDULE_SAFE:
+        return [("warning", "距现在不到 40 分钟：传图耗时可能让发布时不足 31 分钟而被拦下（只留草稿、不发布）")]
+    return []
 
 
 def pin_text(post: PlatformPost) -> str:
@@ -329,8 +350,8 @@ class ZhihuAdapter(PlatformAdapter):
         for key in ("draft", "toc", "tags_in_text"):
             if key in o and _as_bool(o[key]) is None:
                 err(f"platforms.zhihu.{key}", f"应为 true / false，收到 {o[key]!r}")
-        if post.schedule is not None:
-            err("schedule", "知乎暂不支持定时发布：去掉 schedule，或这次不发知乎（--to 指定其他平台）")
+        if post.schedule is not None and mode != "article":
+            err("schedule", "知乎想法暂不支持定时发布：去掉 schedule，或改发文章（as: article）")
         for img in post.images:
             cls._check_image_ext(img, "images", err, warn)
             if post.kind is Kind.ARTICLE and not img.is_file():  # note 的图片由 common_issues 检查
@@ -400,6 +421,12 @@ class ZhihuAdapter(PlatformAdapter):
             warn("tags", "没有设置话题（tags）：文章没有话题可能无法发布或推荐受限，建议至少 1 个")
         if _as_bool(o.get("draft")) and (statement_type(post) != "none" or column_id(o.get("column"))):
             warn("platforms.zhihu.draft", "只存草稿时创作声明 / 专栏不会生效，需在编辑页点发布时自己选择")
+        if post.schedule is not None:
+            if _as_bool(o.get("draft")):
+                err("schedule", "draft: true 只存草稿、不发布，不能同时定时：二选一")
+            else:
+                for level, message in schedule_issues(post.schedule):
+                    (err if level == "error" else warn)("schedule", message)
 
     @staticmethod
     def _validate_pin(post: PlatformPost, err: Callable[[str, str], None],
@@ -854,9 +881,18 @@ class ZhihuAdapter(PlatformAdapter):
                                    message=_join(message, warnings))
 
             # 3. 发布（不可逆）
+            scheduled = post.schedule
+            if scheduled is not None:
+                # 传图、建草稿花了时间：点发布前再核一次窗口下限，不够就停在草稿，什么都不发
+                late = [m for level, m in schedule_issues(scheduled) if level == "error"]
+                if late:
+                    raise _with_draft(ValidationFailed(f"定时发布时间已不在知乎的窗口里（{late[0]}），文章没有发出；"
+                                                       "请调整 schedule 后重发，或打开草稿手动设置"), edit_url)
+                self.ctx.log(f"定时发布：{scheduled.strftime('%Y-%m-%d %H:%M')}")
             payload = zhihu_api.article_publish_payload(
                 draft_id=draft_id, title=title, html=html, text_len=zhihu_html.text_length(html),
-                disclaimer_type=disclaimer, toc=toc, column=column)
+                disclaimer_type=disclaimer, toc=toc, column=column,
+                publish_at=int(scheduled.timestamp()) if scheduled is not None else None)
             rejected = "；内容已在草稿里，可打开链接修改后手动发布"
             try:
                 data = await api.publish_content(payload, origin=zhihu_api.ZHUANLAN, referer=edit_url,
@@ -872,6 +908,9 @@ class ZhihuAdapter(PlatformAdapter):
             parsed_id = zhihu_api.parse_publish_id(data)
             article_id = parsed_id or draft_id
             url = zhihu_api.article_url(article_id)
+            if scheduled is not None:
+                return await self._scheduled_result(post, api, data, code, parsed_id, draft_id, edit_url, url,
+                                                    scheduled, warnings, rejected)
             if code is None:
                 # 没有 code：只有响应里带了文章 id 且能查到才算成功。不能拿草稿 id 去查——
                 # 草稿和文章同一个 id，作者自己查草稿也可能返回 200，会把没发出去的报成已发布
@@ -893,6 +932,49 @@ class ZhihuAdapter(PlatformAdapter):
                                message=_join("知乎已接受发布，但暂时查不到文章（可能在审核中），稍后打开链接确认", warnings))
         return self.result(Status.PUBLISHED, kind=post.kind, url=url, item_id=article_id,
                            message=_join("文章已发布", warnings))
+
+    async def _scheduled_result(self, post: PlatformPost, api: Any, data: Any, code: Any, parsed_id: str,
+                                draft_id: str, edit_url: str, url: str, scheduled: datetime, warnings: list[str],
+                                rejected: str) -> Result:
+        """定时发布的结果。到点之前文章还是草稿（查文章接口 404），所以改查草稿：
+        zhuanlan/api/articles/<id>/draft 的 schedule.publish_at 等于定时时间才算核实。"""
+        from . import zhihu_api
+
+        when = scheduled.strftime("%Y-%m-%d %H:%M")
+        if code is None:
+            # 没有 code 就无法确认知乎有没有接受：和立即发布一样按结果不明处理，不能重发
+            self._save_publish_evidence(api)
+            raise PublishError(f"定时发布接口返回了无法识别的结果：先打开 {edit_url} 确认是否已设好定时，不要直接重发",
+                               code=ErrorCode.UNKNOWN_OUTCOME, url=edit_url)
+        if code not in (0, "0"):
+            self._save_publish_evidence(api)
+            return self.result(
+                Status.FAILED, kind=post.kind, url=edit_url, item_id=draft_id,
+                error_code=ErrorCode.PLATFORM_ERROR.value,
+                message=f"知乎拒绝定时发布（{code}: {zhihu_api.error_message(data)}）{rejected}")
+        article_id = parsed_id or draft_id
+        expected = int(scheduled.timestamp())
+        try:
+            draft = await api.get_article_draft(article_id)
+        except PublishError as exc:  # 包括风控：知乎已经接受了，不能再报失败
+            self.ctx.log(f"核对定时失败（{exc}），以发布接口的结果为准", level="warning")
+            draft = None
+            warnings.append("没能核对定时是否生效，请到知乎创作中心确认")
+        if draft is not None:
+            at = (draft.get("schedule") or {}).get("publish_at") if isinstance(draft.get("schedule"), dict) else None
+            if draft.get("state") == "published":
+                return self.result(Status.PUBLISHED, kind=post.kind, url=url, item_id=article_id,
+                                   message=_join("知乎接受了定时发布，但文章已经是发布状态（没有按定时等待）", warnings))
+            if at != expected:
+                # 知乎说成功，草稿上却没有（或不是这个）定时：不知道它会不会、什么时候发，按结果不明处理，不重发
+                self._save_publish_evidence(api)
+                raise PublishError(f"知乎接受了定时发布，但草稿上的定时是 {at!r}，不是 {when}：先打开 {edit_url} 确认，"
+                                   "不要直接重发", code=ErrorCode.UNKNOWN_OUTCOME, url=edit_url)
+        checked = "已核实，" if draft is not None else ""
+        message = (f"已设置定时发布：{when}（{checked}到点前在草稿箱里，打开 {edit_url} 可修改或取消；"
+                   f"发布后的地址 {url}）")
+        return self.result(Status.SCHEDULED, kind=post.kind, url=url, item_id=article_id,
+                           message=_join(message, warnings))
 
     async def _publish_pin(self, post: PlatformPost) -> Result:
         from . import zhihu_api, zhihu_html
