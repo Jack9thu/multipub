@@ -18,7 +18,8 @@
 - 图片：POST api.zhihu.com/images → state 1（已有）/ 2（要传）+ STS 凭证 → OSS PUT（v1 签名，bucket zhihu-pics）→
   PUT /images/<id>/uploading_status {"upload_result": "success"}（通知传完了）→
   GET /images/<id>：init（还没传或还没通知）/ processing / success；
-- 草稿和文章同一个 id：GET www/api/v4/articles/<草稿 id> 对作者本人也可能返回 200（draft_visible）。
+- 草稿和文章同一个 id：GET zhuanlan/api/articles/<草稿 id> 对作者本人也可能返回 200（draft_visible，state: draft）；
+  www/api/v4/articles/<id> 要签名，一律 403（2026-10 起的真实表现）。
 """
 
 from __future__ import annotations
@@ -288,13 +289,16 @@ class Api:
                 return "publish", ()
             m = re.fullmatch(r"/api/v4/articles/(\d+)", path)
             if m and method == "GET":
-                return "get_article", (m.group(1),)
+                return "signed_only", ()  # 现在要 x-zse-96 签名：已发布的文章也 403
             m = re.fullmatch(r"/api/v4/pins/(\d+)", path)
             if m and method == "GET":
                 return "get_pin", (m.group(1),)
         if host == "zhuanlan.zhihu.com":
             if path == "/api/articles/drafts" and method == "POST":
                 return "draft", ()
+            m = re.fullmatch(r"/api/articles/(\d+)", path)
+            if m and method == "GET":
+                return "get_article", (m.group(1),)
             m = re.fullmatch(r"/api/articles/(\d+)/draft", path)
             if m and method == "PATCH":
                 return "patch", (m.group(1),)
@@ -401,6 +405,9 @@ class Api:
         draft["topics"].append(data.get("name"))
         log_event("topic_added", id=draft_id, name=data.get("name"))
         return self.json(200, [{"id": data["id"], "name": data.get("name"), "type": "topic"}])
+
+    async def h_signed_only(self, **_: Any) -> tuple[int, dict[str, str], bytes]:
+        return self.json(403, {"error": {"code": 10003, "message": "请求参数异常，请升级客户端后重试"}})
 
     async def h_get_article(self, article_id: str, **_: Any) -> tuple[int, dict[str, str], bytes]:
         st = load_state()

@@ -579,9 +579,16 @@ class ZhihuApi:
                         referer=article_edit_url(article_id), body=topic)
 
     async def get_article(self, article_id: str) -> dict[str, Any] | None:
-        data = await self.call("GET", f"{WWW}/api/v4/articles/{article_id}", what="确认文章",
+        """发布后确认文章：能查到且是发布状态才返回。
+
+        用 zhuanlan/api/articles/<id>：www/api/v4/articles/<id> 现在要求 x-zse-96 签名，已发布的文章也返回 403
+        （2026-10 起）。专栏接口不要签名；草稿（含等定时的）返回 404，已发布的返回 state: published（2026-12 实测）。
+        草稿和文章同一个 id，所以 state 不是 published 时也当成查不到。"""
+        data = await self.call("GET", f"{ZHUANLAN}/api/articles/{article_id}", what="确认文章",
                                referer=article_url(article_id), allow_404=True)
-        return data if isinstance(data, dict) else None
+        if not isinstance(data, dict):
+            return None
+        return data if data.get("state", "published") == "published" else None
 
     async def get_article_draft(self, article_id: str) -> dict[str, Any] | None:
         """文章草稿（作者自己看）：定时发布后 schedule.publish_at 是定时时间（epoch 秒）、state 仍是 draft；

@@ -231,7 +231,8 @@ patchright's Chromium lives in its own directory (Windows: `%LOCALAPPDATA%\ms-pl
 - **Follow the platform rules**: content must follow each platform's community guidelines; set `ai_generated: true` for AI-generated content; declare reposts truthfully.
 - **Legal risk of Bilibili APIs**: Bilibili has shut down several third-party API libraries with lawyer's letters. multipub publishes Bilibili image posts in the browser by default; the HTTP mode is experimental only, see [bilibili.md](docs/platforms/bilibili.md).
 - **Check the dashboard when the outcome is unknown**: when you see `unknown_outcome` or a failure with `submit_started: true`, check the platform's dashboard first instead of publishing again.
-- **Zhihu may start requiring signatures**: in a 2026-10-25 test, publishing itself succeeded, but the post-publish verification request was rejected (HTTP 403, "请求参数异常，请升级客户端后重试").
+- **Zhihu may start requiring signatures**: in a 2026-10-25 test, publishing itself succeeded, but the post-publish verification request was rejected (HTTP 403, "请求参数异常，请升级客户端后重试");
+  since 2026-12-03 articles are verified through the column API, which needs no signature.
   If publishing starts failing the same way, Zhihu has started requiring the `x-zse-96` signature and API publishing will stop working.
 - **Zhihu image processing timeouts**: if a run times out while uploading images (before publish is pressed, so nothing is published), raise `image_timeout` (seconds) under `[platforms.zhihu]` in `config.toml`,
   and give the whole task more time with `--timeout`. Older versions sometimes waited 6-10+ minutes per image because they never told Zhihu the upload had finished (fixed; images now finish within seconds).

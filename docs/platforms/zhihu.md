@@ -174,11 +174,12 @@ mpub check zhihu --account main
 话题（`GET zhuanlan/api/autocomplete/topics` + `POST zhuanlan/api/articles/<id>/topics`）→
 `draft: true` 到此为止 → `submit_started` → `POST www/api/v4/content/publish`（`action: article`，
 `pc_business_params` 是用 `json.dumps` 生成的 JSON **字符串**，`traceId` = `<毫秒>,<uuid4>`）→
-`GET www/api/v4/articles/<id>` 确认。
+`GET zhuanlan/api/articles/<id>` 确认（`state: published` 才算查到；草稿、等定时的文章返回 404）。
+以前用的 `www/api/v4/articles/<id>` 现在要 `x-zse-96` 签名，已发布的文章也返回 403，2026-12-03 起不再用。
 
 **想法**：`GET /me` → 上传图片（`source: pin`）→ `POST www/api/v4/content/drafts {"action":"pin"}` →
 `submit_started` → `POST www/api/v4/content/publish`（`action: pin`，`hybrid.html` + `media.medias`）→
-`GET www/api/v4/pins/<id>` 确认。
+`GET www/api/v4/pins/<id>` 确认（这个接口现在要不要签名没核对过；被拒时只记一条警告，以发布接口的结果为准）。
 
 所有写请求带 `x-xsrftoken`（`_xsrf` cookie）、`x-requested-with: fetch`、对应的 `Origin` / `Referer`，
 彼此至少间隔 `write_interval` 秒。图片上传失败不会留下草稿（先传图再建草稿）。
@@ -255,7 +256,7 @@ SIGTERM 中断（无孤儿进程、记录与查重正确）。仿真只能按开
 下表各项大多**没有在真实账号上逐一核对**，置信度沿用调研时的判断。
 
 > **真实账号实测（2026-10-25）**：专栏文章发布在真实账号上走通过：登录检查、CSRF、创建草稿、写草稿正文、图片上传（传完图床要通知知乎，见上文「图片」）、话题（有同名话题时挂上，没有同名时换成最接近的，可能是书籍，如「量化投资」→「量化投资（书籍）」）、专栏收录（`GET /api/v4/columns/<id>/items` 核实）、发布。
-> 发布后用 `www.zhihu.com/api/v4/articles/<id>` 核对会被要求请求签名（HTTP 403）；改用 `zhuanlan.zhihu.com/api/articles/<id>` 能读到正文。表格单元格里的加粗发出后不保留。
+> 发布后用 `www.zhihu.com/api/v4/articles/<id>` 核对会被要求请求签名（HTTP 403）；改用 `zhuanlan.zhihu.com/api/articles/<id>` 能读到正文（2026-12-03 起 multipub 发布后的核对也改用它）。表格单元格里的加粗发出后不保留。
 
 置信度说明：高 = 多个 2026 年仍在维护的项目一致；
 中 = 单一来源或各项目写法不一；低 = 来源自己也标注不稳定，或 multipub 推测。
@@ -275,7 +276,7 @@ SIGTERM 中断（无孤儿进程、记录与查重正确）。仿真只能按开
 | 专栏 | `data.column = {"column": ["c_…"]}`，并去掉 `pc_business_params.column` | 低 |
 | 创作声明 | `creationStatement.disclaimer_type`；无声明时 `disclaimer_status` 用 `close`（另一项目写 `closed`） | 中 |
 | 发布结果 | `data.result` 是 JSON 字符串，id 在 `publish.id` 或 `id` | 中高 |
-| 发布后确认 | `GET www/api/v4/articles/<id>`、`GET www/api/v4/pins/<id>` | 中 |
+| 发布后确认 | 文章 `GET zhuanlan/api/articles/<id>`（2026-12-03 实测：已发布的 200 + `state: published`，已删除的 404，不要签名）；想法 `GET www/api/v4/pins/<id>` | 文章高 / 想法中 |
 | 想法草稿 | `POST https://www.zhihu.com/api/v4/content/drafts {"action":"pin"}` → `data.content_id` | 高 |
 | 想法图片 | `media.medias[].image{url, originalUrl, watermark, watermarkUrl, width, height}` + `hybrid.html` 里的 `<img>` | 中高 |
 | 想法上限 | 9 张图（来自 MultiPost 注释）、正文 1000 字（multipub 猜测，只警告） | 低 |
