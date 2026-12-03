@@ -69,6 +69,9 @@ def independent_oss_sig(key: str, string_to_sign: str) -> str:
     return base64.b64encode(hmac.new(key.encode(), string_to_sign.encode(), hashlib.sha1).digest()).decode()
 
 
+ARTICLE_GET_RE = re.compile(r"/api(/v4)?/articles/\d+")  # 确认文章（新旧两个接口都算）
+
+
 class FakeZhihu:
     """按 host + path 返回知乎接口的假数据，记录所有请求。"""
 
@@ -84,6 +87,7 @@ class FakeZhihu:
         self.publish_response: Any = {"code": 0, "message": "success",
                                       "data": {"result": json.dumps({"publish": {"id": "777"}})}}
         self.article_visible = True
+        self.article_state = "published"  # zhuanlan/api/articles/<id> 返回的 state
         self.draft_schedule: Any = "auto"  # GET 草稿时返回的 schedule.publish_at（None：没有定时）
         self.draft_state = "draft"
         self.remote ={"/a.webp": image_bytes("WEBP", (30, 20))}
@@ -108,10 +112,8 @@ class FakeZhihu:
             if path == "/api/v4/content/publish":
                 pr = self.publish_response
                 return pr if isinstance(pr, httpx.Response) else httpx.Response(200, json=pr)
-            if path.startswith("/api/v4/articles/"):
-                if not self.article_visible:
-                    return httpx.Response(404, json={"error": {"code": 4041, "message": "资源不存在"}})
-                return httpx.Response(200, json={"id": int(path.rsplit("/", 1)[-1]), "title": "x"})
+            if path.startswith("/api/v4/articles/"):  # 现在要签名：已发布的文章也 403（不该再用它确认）
+                return httpx.Response(403, json={"error": {"code": 10003, "message": "请求参数异常，请升级客户端后重试"}})
             if path.startswith("/api/v4/pins/"):
                 return httpx.Response(200, json={"id": path.rsplit("/", 1)[-1]})
         if host == "zhuanlan.zhihu.com":
@@ -119,6 +121,11 @@ class FakeZhihu:
                 return httpx.Response(200, json={"id": "555", "title": self.json_body(request)["title"]})
             if path == "/api/articles/555/draft" and method == "PATCH":
                 return httpx.Response(200, json={})
+            if re.fullmatch(r"/api/articles/\d+", path) and method == "GET":
+                if not self.article_visible:
+                    return httpx.Response(404, json={"error": {"code": 4041, "message": "你似乎来到了没有知识存在的荒原"}})
+                return httpx.Response(200, json={"id": path.rsplit("/", 1)[-1], "title": "x",
+                                                 "state": self.article_state})
             if re.fullmatch(r"/api/articles/\d+/draft", path) and method == "GET":
                 # 定时发布后草稿上的定时：默认取最近一次发布请求里的 schedule.publishAt
                 pubs = self.find("POST", "www.zhihu.com", "/api/v4/content/publish")
@@ -669,7 +676,7 @@ async def test_article_publish_flow(env, media: Path):
     assert data["column"] == {"column": ["c_123"]} and data["draft"]["id"] == "555"
     assert data["hybrid"] == {"html": content, "textLength": zm.text_length(content)}
     assert data["title"] == {"title": "测试文章"}
-    assert fake.find("GET", "www.zhihu.com", "/api/v4/articles/777")
+    assert fake.find("GET", "zhuanlan.zhihu.com", "/api/articles/777")
 
 
 async def test_article_draft_mode(env, media: Path):
@@ -698,7 +705,7 @@ async def test_article_scheduled_publish(env, media: Path):
     ts = int(post.schedule.timestamp())
     assert data["schedule"] == {"publishAt": ts}
     assert json.loads(data["extra_info"]["pc_business_params"])["publish_at"] == ts
-    assert not [r for r in fake.requests if r.url.path.startswith("/api/v4/articles/")]  # 不查文章
+    assert not [r for r in fake.requests if ARTICLE_GET_RE.fullmatch(r.url.path)]  # 不查文章
     assert fake.find("GET", "zhuanlan.zhihu.com", "/api/articles/777/draft") and "已核实" in result.message
 
 
@@ -785,6 +792,21 @@ async def test_article_published_but_not_visible_is_submitted(env, media: Path):
     assert result.status is Status.SUBMITTED and result.url == "https://zhuanlan.zhihu.com/p/777"
 
 
+async def test_article_verify_uses_zhuanlan_api_without_warning(env, media: Path):
+    # www/api/v4/articles 现在要签名（403）：确认改走 zhuanlan/api/articles，不再每次多一条「确认失败」警告
+    ctx, events, fake = env
+    result = await ZhihuAdapter(ctx).publish(article_post(media))
+    assert result.status is Status.PUBLISHED
+    assert fake.find("GET", "zhuanlan.zhihu.com", "/api/articles/777")
+    assert not fake.find("GET", "www.zhihu.com", "/api/v4/articles/777")
+    assert not [e for e in events if "发布后确认失败" in str(e.get("message", ""))]
+
+    ctx2, _ = make_ctx(ctx.settings)
+    fake.article_state = "draft"  # 同一个 id 查到的还是草稿：不算已发布
+    result = await ZhihuAdapter(ctx2).publish(article_post(media))
+    assert result.status is Status.SUBMITTED
+
+
 @pytest.mark.parametrize("response", [
     lambda r: (_ for _ in ()).throw(httpx.ReadTimeout("slow", request=r)),
     httpx.Response(502, text="bad gateway"),
@@ -813,7 +835,7 @@ async def test_unrecognized_publish_response_never_checks_draft_id(env, media: P
     with pytest.raises(PublishError) as info:
         await ZhihuAdapter(ctx).publish(article_post(media))
     assert info.value.code is ErrorCode.UNKNOWN_OUTCOME and info.value.url.endswith("/p/555/edit")
-    assert not [r for r in fake.requests if r.url.path.startswith("/api/v4/articles/")]
+    assert not [r for r in fake.requests if ARTICLE_GET_RE.fullmatch(r.url.path)]
 
 
 async def test_publish_without_code_but_with_id_is_verified(env, media: Path):
@@ -821,7 +843,7 @@ async def test_publish_without_code_but_with_id_is_verified(env, media: Path):
     fake.publish_response = {"data": {"result": json.dumps({"publish": {"id": "778"}})}}
     result = await ZhihuAdapter(ctx).publish(article_post(media))
     assert result.status is Status.PUBLISHED and result.url == "https://zhuanlan.zhihu.com/p/778"
-    assert fake.find("GET", "www.zhihu.com", "/api/v4/articles/778")
+    assert fake.find("GET", "zhuanlan.zhihu.com", "/api/articles/778")
 
     ctx2, _ = make_ctx(ctx.settings)
     fake.article_visible = False

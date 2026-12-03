@@ -383,7 +383,7 @@ def test_failures_never_false_success(tmp_path: Path):
         assert "不要直接重发" in r["message"] and r["url"].endswith("/edit"), r
         sent_once(run)
         # 草稿和文章同一个 id：绝不拿草稿 id 去「确认」（作者查自己的草稿也是 200）
-        assert not run.reqs("GET", "/api/v4/articles/*"), "结果不明时拿草稿 id 去确认了"
+        assert not run.reqs("GET", "/api/articles/*") and not run.reqs("GET", "/api/v4/articles/*"),             "结果不明时拿草稿 id 去确认了"
         if rerun:
             skipped_as_duplicate(run, 1)
             assert "结果未知" in run.result(1)["message"]
