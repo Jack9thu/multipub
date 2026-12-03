@@ -42,7 +42,7 @@ platforms:                  # 要发的平台；每个平台下可以覆盖顶�
 | `video` | 路径 | 视频文件（`kind: video` 必填） |
 | `cover` | 路径 | 封面（视频封面 / 知乎文章题图）；图文类内容一般以第一张图为封面，`cover` 会被忽略并给出警告 |
 | `images` | 路径列表 | 图片（`kind: note` 至少 1 张）；知乎文章会把正文里没引用到的图片依次追加在文末 |
-| `schedule` | 字符串 | 定时发布，**本地时间** `"YYYY-MM-DD HH:MM"`（也接受 `YYYY-MM-DD HH:MM:SS`、`YYYY/MM/DD HH:MM`、`T` 分隔）。请加引号。必须晚于现在，各平台另有窗口（见下文）；知乎不支持 |
+| `schedule` | 字符串 | 定时发布，**本地时间** `"YYYY-MM-DD HH:MM"`（也接受 `YYYY-MM-DD HH:MM:SS`、`YYYY/MM/DD HH:MM`、`T` 分隔）。请加引号。必须晚于现在，各平台另有窗口（见下文）；知乎只有文章支持（31 分钟 ～ 48 小时），想法不支持 |
 | `ai_generated` | 布尔，默认 `false` | 内容含 AI 生成时设为 `true`：在支持的平台上勾选 AI 声明（各平台做法见下文） |
 | `account` | 字符串，默认 `default` | 账号名，见「账号」 |
 | `platforms` | 映射或列表 | 目标平台，见「platforms」 |
@@ -195,14 +195,14 @@ platforms:
 | B站 | 动态（opus） | `title` 选填 ≤20；`body` + 末尾 `#标签#` ≤1000；`images` 1–9 张 jpg/png/gif、单张 ≤20MB；`schedule` 晚于现在 5 分钟~7 天；`ai_generated` → AI 声明；`cover` 忽略 |
 | 抖音 | 图文 | `title` 必填 ≤20；`body` ≤1000；`images` 1–35 张 jpg/jpeg/png/webp/bmp（不支持 GIF）；`tags` → 话题；`schedule` 晚于现在 2 小时以上；`ai_generated` 不支持（警告）；`cover` 忽略 |
 | 小红书 | 图文笔记 | `title` ≤20（不填用正文前 20 字）；`body` ≤1000；`images` 1–18 张 jpg/jpeg/png/webp/bmp；`tags` ≤10；`schedule` 晚于现在 2 小时以上；`ai_generated` 尽力声明；`cover` 忽略 |
-| 知乎 | 想法（默认） | `body` 纯文本（一行一段）；`images` ≤9 张；`title` 选填；`tags` 默认忽略（`tags_in_text: true` 时附在正文末尾）；`cover` / `ai_generated` 忽略；`schedule` 报错 |
+| 知乎 | 想法（默认） | `body` 纯文本（一行一段）；`images` ≤9 张；`title` 选填；`tags` 默认忽略（`tags_in_text: true` 时附在正文末尾）；`cover` / `ai_generated` 忽略；`schedule` 报错（想法不支持定时） |
 | 知乎 + `as: article` | 专栏文章 | `body` 按 Markdown 渲染，`images` 依次放在文末；`title` 必填 ≤100；其余同下面的 `article` |
 
 ### `kind: article`（长文）
 
 | 平台 | 发成 | 字段怎么用 |
 |---|---|---|
-| 知乎 | 专栏文章 | `title` 必填 ≤100；`body` / `body_file` 为 Markdown（标题、粗斜体、代码、表格、公式、脚注、图片）；本地和远程图片先传到知乎图床；`images` 中正文没引用的追加在文末；`cover` → 题图；`tags` → 话题（尽力匹配前 3 个，匹配不到只警告）；`ai_generated` → 创作声明「包含 AI 辅助创作」（`statement` 优先）；`schedule` 报错；`draft: true` 只存草稿 |
+| 知乎 | 专栏文章 | `title` 必填 ≤100；`body` / `body_file` 为 Markdown（标题、粗斜体、代码、表格、公式、脚注、图片）；本地和远程图片先传到知乎图床；`images` 中正文没引用的追加在文末；`cover` → 题图；`tags` → 话题（尽力匹配前 3 个，匹配不到只警告）；`ai_generated` → 创作声明「包含 AI 辅助创作」（`statement` 优先）；`schedule` 晚于现在 31 分钟 ～ 48 小时（不能和 `draft: true` 同时用）；`draft: true` 只存草稿 |
 | B站 / 抖音 / 小红书 | ✘ | 暂不支持 |
 
 Markdown 开头的 YAML front matter 和唯一的一级标题会被丢掉（标题以 `title` 为准）。

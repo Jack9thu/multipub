@@ -31,7 +31,7 @@
 | `cover` | 文章题图 | 忽略（警告） |
 | `tags` | 话题，尽力匹配前 3 个；匹配不到只警告。没有同名话题时只采用名字互相包含的联想结果（如「徒步」→「徒步旅行」，message 里会说明），不相干的不加 | 默认忽略；`tags_in_text: true` 时以 `#话题#` 文本附在正文末尾 |
 | `ai_generated` | `true` 且没写 `statement` 时，创作声明为「包含 AI 辅助创作」 | 不生效（警告） |
-| `schedule` | 不支持（报错） | 不支持（报错） |
+| `schedule` | 定时发布，窗口为**未来 31 分钟 ～ 48 小时**（见「定时发布」）；不能和 `draft: true` 同时用 | 不支持（报错） |
 
 平台私有参数（`platforms.zhihu` 下）：
 
@@ -74,7 +74,9 @@ platforms:
 |---|---|---|
 | kind | `video` 不支持 | error |
 | `as` | 只能 `pin` / `article`；长文不能 `as: pin` | error |
-| 定时 | 设置了 `schedule` | error |
+| 定时（文章） | 早于现在 + 31 分钟、晚于现在 + 48 小时；和 `draft: true` 同时设置 | error |
+| 定时（文章） | 早于现在 + 40 分钟（传图耗时后可能不够） | warning |
+| 定时（想法） | 设置了 `schedule` | error |
 | 文章标题 | 必填，≤100 字 | error |
 | 文章正文里的本地图片 | 文件必须存在；不支持 `data:` 内嵌图 | error |
 | 文章的 `images` | 文件必须存在（想法的图片由通用校验检查） | error |
@@ -186,10 +188,25 @@ mpub check zhihu --account main
 | 文章发布成功且能查到 | `published` | `https://zhuanlan.zhihu.com/p/<id>` | 话题/封面没加上会在 message 里提示 |
 | 文章发布成功但暂时查不到 | `submitted` | 同上 | 可能在审核中 |
 | 只存草稿 | `draft` | `https://zhuanlan.zhihu.com/p/<id>/edit` | 声明 / 专栏需在编辑页发布时自己选 |
+| 文章定时发布被接受（`code=0`） | `scheduled` | `https://zhuanlan.zhihu.com/p/<id>`（到点后才能打开） | 查草稿核对定时时间；message 里有定时时间和编辑页链接 |
+| 定时发布被接受，但草稿上没有这个定时 | `failed` / `unknown_outcome` | 编辑页链接 | 不重发，先去编辑页确认 |
+| 知乎拒绝定时发布（`code≠0`） | `failed` / `platform_error` | 编辑页链接 | 内容在草稿箱 |
+| 点发布前发现离定时已不足 31 分钟（传图太久） | `failed` / `validation` | 编辑页链接 | 没调发布接口，内容在草稿箱；调整 `schedule` 后可安全重发 |
 | 知乎明确拒绝发布文章（`code≠0`，或 HTTP 4xx 且不是登录失效 / 风控） | `failed` / `platform_error` | 编辑页链接 | 内容已在草稿箱，可修改后手动发布 |
 | 文章发布接口返回 200 但没有 `code` | 响应里带文章 id 且能查到 → `published`；否则 `failed` / `unknown_outcome` | 编辑页链接 | 不会拿草稿 id 去查（草稿和文章同一个 id，查到草稿不代表已发布） |
 | 想法发布成功 | `published` / `submitted` | `https://www.zhihu.com/pin/<id>` | 没拿到 id 时 `submitted` 且无链接 |
 | 想法被拒绝 | `failed` / `platform_error` | — | |
+
+### 定时发布（文章）
+
+清单里写 `schedule: "2026-12-04 20:00"`（本地时间）。规则来自 2026-12 对网页编辑器的抓包和前端代码：
+
+- **窗口**：不早于「当前分钟 + 31 分钟」，不晚于现在 + 48 小时（编辑器提示文字是「未来 30 分钟 ～ 48 小时」，实际按 31 分钟判断）。`validate` 按这个窗口报错；早于现在 + 40 分钟给警告。传图、建草稿之后、点发布之前会再核一次，不够 31 分钟就停在草稿、不调发布接口。
+- **请求**：还是 `POST www/api/v4/content/publish`，只多两处字段（都是 epoch 秒）：`data.schedule = {"publishAt": <秒>}`，以及 `pc_business_params` 里的 `publish_at`。
+- **核对**：到点之前文章还是草稿，查文章接口 404，所以改查草稿 `GET zhuanlan/api/articles/<id>/draft`（不要求 `x-zse-96` 签名）：`state: draft` 且 `schedule.publish_at` 等于定时时间才报「已核实」。（定时列表 `zhuanlan/api/articles/my_drafts?include=$.data[*].schedule` 要签名，用不了。）
+- **结果**：`code=0` 且核实 → `scheduled`；草稿接口查不了（如风控）→ 仍报 `scheduled`，message 提示去创作中心确认；草稿上没有这个定时 → `unknown_outcome`（不重发）；草稿已是发布状态 → `published`。没有 `code` 的响应按 `unknown_outcome` 处理。
+- 网页编辑器里开了定时后「投稿至问题」不可用；想法的定时只在 App 上有，multipub 不支持。
+- **真实账号验证（2026-12-03）**：16:05 用 multipub 发出、定时 16:42 的测试文章，返回 `scheduled`（草稿上的定时核对一致），16:42:13 按时发布（`zhuanlan/api/articles/<id>` 的 `state` 变成 `published`）。
 
 ### 错误映射
 

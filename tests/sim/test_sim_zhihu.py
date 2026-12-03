@@ -12,6 +12,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
@@ -198,6 +199,7 @@ OBSIDIAN_NOTE = Path("我的 库") / "笔记" / "旅行" / "西山.md"
 
 
 TITLE_100 = "西山环线徒步记录" * 12 + "到此为止"  # 正好 100 字
+SCHEDULE_AT = (datetime.now() + timedelta(hours=3)).strftime("%Y-%m-%d %H:%M")  # 知乎窗口：31 分钟 ～ 48 小时
 
 
 def test_article_and_pin_daily(tmp_path: Path):
@@ -212,6 +214,9 @@ def test_article_and_pin_daily(tmp_path: Path):
         Case("pin_9", kind="note", images=9, zhihu={"tags_in_text": True}),
         Case("note_as_article", kind="note", images=3, zhihu={"as": "article", "statement": "fiction"}),
         Case("bom_account", images=0, body_md=h.SMALL_MD, home={"bom": True}),
+        # 定时发布：3 小时后；再跑一次被查重拦下（已定时也算发过）
+        Case("scheduled", images=0, body_md=h.SMALL_MD, fields={"cover": None, "schedule": SCHEDULE_AT},
+             runs=[P(), P()]),
     ]
     runs = run_all(tmp_path, cases)
 
@@ -283,12 +288,24 @@ def test_article_and_pin_daily(tmp_path: Path):
     def bom_account(run: Run) -> None:
         published(run)
 
+    def scheduled(run: Run) -> None:
+        published(run, status="scheduled")
+        sent_once(run)
+        skipped_as_duplicate(run, 1)
+        pub = run.publishes[0]
+        assert not pub["problems"], pub["problems"]
+        at = int(datetime.strptime(SCHEDULE_AT, "%Y-%m-%d %H:%M").timestamp())
+        assert pub["schedule"] == {"publishAt": at} and json.loads(pub["biz"])["publish_at"] == at
+        assert SCHEDULE_AT in run.result()["message"] and "已核实" in run.result()["message"]
+        assert [r["status"] for r in h.history(run.home)][:1] == ["scheduled"]
+
     check_all(runs, {"article": article, "draft_only": draft_only, "obsidian": obsidian, "title_100": title_100,
-                     "pin_9": pin_9, "note_as_article": note_as_article, "bom_account": bom_account})
+                     "pin_9": pin_9, "note_as_article": note_as_article, "bom_account": bom_account,
+                     "scheduled": scheduled})
 
 
 def test_validation_blocks_before_network(tmp_path: Path):
-    """本地校验拦下的不联网：定时、标题超长、想法 10 张图、嵌入笔记 / 找不到的图片。"""
+    """本地校验拦下的不联网：定时超过 48 小时、标题超长、想法 10 张图、嵌入笔记 / 找不到的图片。"""
     cases = [
         Case("schedule", fields={"schedule": "2030-01-01 10:00"}),
         Case("title_101", fields={"title": TITLE_100 + "啊"}),
