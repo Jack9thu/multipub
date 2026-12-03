@@ -10,7 +10,8 @@ It ships with a [Claude Code skill](#using-it-with-claude-code) so Claude can pr
 
 > [!NOTE]
 > **Working on real accounts**: basic publishing on all four platforms (2026-10-25: a Bilibili video, a Douyin video, a Xiaohongshu image note and a Zhihu column article, each with a content label),
-> and adding to a collection / column while publishing (Douyin and Xiaohongshu `collection`, Zhihu `column`; Bilibili `collection` tested 2026-10-26, works while the video is still under review).
+> adding to a collection / column while publishing (Douyin and Xiaohongshu `collection`, Zhihu `column`; Bilibili `collection` tested 2026-10-26, works while the video is still under review),
+> and scheduled Zhihu articles (tested 2026-12-03, published on time).
 > Everything else is covered by offline tests; each platform document ends with what has not yet been checked on a real account, with confidence levels. Platform pages and APIs can change at any time, so for your first run, try one post on a spare account.
 
 ## Platforms and content types
@@ -20,7 +21,7 @@ It ships with a [Claude Code skill](#using-it-with-claude-code) so Claude can pr
 | **Bilibili** | ✔ video upload (via [biliup](https://github.com/biliup/biliup)) | ✔ dynamic post (opus, published in the browser) | ✘ |
 | **Douyin** | ✔ | ✔ image post | ✘ |
 | **Xiaohongshu** | ✔ | ✔ image note | ✘ |
-| **Zhihu** | ✘ | ✔ "idea" (can be published as an article instead) | ✔ column article (Markdown, images, topics, drafts) |
+| **Zhihu** | ✘ | ✔ "idea" (can be published as an article instead) | ✔ column article (Markdown, images, topics, drafts, scheduling) |
 
 Combinations marked ✘ are skipped automatically and do not count as failures. Fields, limits, login methods, results and known risks per platform (Chinese):
 [Bilibili](docs/platforms/bilibili.md) · [Douyin](docs/platforms/douyin.md) · [Xiaohongshu](docs/platforms/xiaohongshu.md) · [Zhihu](docs/platforms/zhihu.md).
